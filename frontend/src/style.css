@@ -92,3 +92,9 @@ summary { cursor:pointer; font-weight:600; color:var(--accent-dark); }
   th,td { padding:.5rem .55rem; }
 }
 @media (prefers-reduced-motion: reduce) { *,*::before,*::after { transition: none !important; } }
+.segment { margin-top: 1.1rem; }
+.segment:first-of-type { margin-top: 0; }
+.segment-nav { margin-bottom: .9rem; }
+.segment-nav a { padding: .38em .62em; border: 1px solid var(--line); border-radius: var(--radius); text-decoration: none; font-weight: 600; }
+.segment-nav a:hover { border-color: var(--accent); }
+.segment-nav a { text-decoration: none; }

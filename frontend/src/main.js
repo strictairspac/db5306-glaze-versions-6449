@@ -53,9 +53,15 @@ async function refresh() {
     <div class="workspace"><nav aria-label="业务模块">${navigation}</nav><main><div id="message" role="alert"></div>${pages[page](state,id)}</main></div>`;
   document.getElementById('logout').addEventListener('click',()=>{setSession(null); void refresh();});
   if (page==='editor') bindEditor(state, api, fail);
-  if (page==='evidence') bindEvidence(api, refresh, fail);
+  if (page==='evidence') bindEvidence(state, api, refresh, fail);
   if (page==='runs') {
     document.getElementById('refresh').addEventListener('click', refresh);
+    const retry = document.getElementById('retry');
+    retry?.addEventListener('click', async()=>{
+      retry.disabled = true;
+      try { await api(`/runs/${retry.dataset.id}/retry`, {method:'POST'}); await refresh(); }
+      catch (error) { retry.disabled = false; fail(error); }
+    });
     if (state.runs.some(row=>['queued','running'].includes(row.status))) timer=setTimeout(refresh,1000);
   }
 }

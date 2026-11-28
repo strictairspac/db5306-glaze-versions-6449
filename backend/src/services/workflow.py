@@ -1,4 +1,3 @@
-import hashlib
 import uuid
 
 from fastapi import HTTPException
@@ -7,7 +6,7 @@ from sqlalchemy import and_, or_, select
 from src.config.settings import cache, engine
 from src.constants.workflow import Status
 from src.models.tables import audit, cases, evidence, runs
-from src.services import domain
+from src.services import domain, evidence_store
 from src.utils.encoding import canonical
 from src.utils.time import utc_time
 
@@ -47,19 +46,42 @@ def make_case(title, payload, actor):
 
 
 def enqueue(case_id, actor):
+    """Start a new execution; every submission gets its own run and evidence."""
     with engine.begin() as conn:
         found(conn, cases, case_id)
         run_id = conn.execute(runs.insert().values(case_id=case_id, status=Status.QUEUED,
                               owner=actor, created_at=utc_time())).inserted_primary_key[0]
         log(conn, actor, 'enqueue', run_id)
         result = found(conn, runs, run_id)
+    _wake()
+    return result
+
+
+def retry(run_id, actor):
+    """Re-queue a failed or stalled execution without creating a new one."""
+    with engine.begin() as conn:
+        run = conn.execute(select(runs.c.id, runs.c.status, runs.c.finished_at)
+                           .where(runs.c.id == run_id).with_for_update()).mappings().first()
+        if run is None:
+            raise HTTPException(404, '找不到该记录')
+        if run['status'] not in (Status.FAILED, Status.QUEUED):
+            raise HTTPException(409, '该执行尚未失败，无需重试')
+        conn.execute(runs.update().where(runs.c.id == run_id).values(
+            status=Status.QUEUED, error=None, attempt_token=None,
+            started_at=None, finished_at=None))
+        log(conn, actor, 'retry', run_id)
+        result = found(conn, runs, run_id)
+    _wake()
+    return result
+
+
+def _wake():
     try:
         cache.lpush('worker:wake', 'queued')
         cache.ltrim('worker:wake', 0, 99)
     except Exception:
         # The durable database queue is polled even if Redis is temporarily unavailable.
         pass
-    return result
 
 
 def claim():
@@ -76,26 +98,17 @@ def claim():
         return run.id, token, found(conn, cases, run.case_id)['payload']
 
 
-def finish(run_id, token, result=None, error=None):
-    digest = hashlib.sha256(canonical(result)).hexdigest() if result is not None else None
-    status = Status.FAILED if error else Status.COMPLETE
-    with engine.begin() as conn:
-        count = conn.execute(runs.update().where(runs.c.id == run_id,
-                        runs.c.attempt_token == token, runs.c.status == Status.RUNNING)
-                        .values(status=status, finished_at=utc_time(), error=error)).rowcount
-        if not count:
-            return
-        if result is not None:
-            conn.execute(evidence.insert().values(run_id=run_id, report=result, digest=digest))
-        log(conn, 'worker', status.value, run_id)
-
-
 def review(identity, note, actor):
     note = note.strip()
     if not note:
         raise HTTPException(422, '复核意见不能为空')
-    with engine.begin() as conn:
+    with engine.connect() as conn:
         found(conn, evidence, identity)
+    try:
+        evidence_store.verified(identity)
+    except evidence_store.EvidenceIncomplete as exc:
+        raise HTTPException(409, f'证据核对未通过：{exc}') from None
+    with engine.begin() as conn:
         count = conn.execute(evidence.update().where(evidence.c.id == identity, evidence.c.reviewed_at.is_(None))
                             .values(review_note=note, reviewer=actor, reviewed_at=utc_time())).rowcount
         if count != 1:

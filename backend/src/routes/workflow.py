@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import text
 
 from src.config.settings import cache, engine
-from src.controllers.workflow import download
+from src.controllers import workflow as evidence_views
 from src.models.tables import audit, cases, evidence, runs
 from src.schemas.workflow import CaseForm, LoginForm, ReviewForm
 from src.services import domain, workflow
@@ -49,14 +49,29 @@ def start_run(case_id: int, actor=Depends(operator)):
     return workflow.enqueue(case_id, actor)
 
 
+@router.post('/runs/{run_id}/retry', status_code=202)
+def retry_run(run_id: int, actor=Depends(operator)):
+    return workflow.retry(run_id, actor)
+
+
 @router.get('/evidence')
 def list_evidence(_=Depends(current_user)):
-    return workflow.recent(evidence)
+    return evidence_views.listing()
+
+
+@router.get('/evidence/{identity}')
+def evidence_detail(identity: int, _=Depends(current_user)):
+    return evidence_views.detail(identity)
+
+
+@router.get('/evidence/{identity}/segments/{index}')
+def evidence_segment(identity: int, index: int, _=Depends(current_user)):
+    return evidence_views.segment(identity, index)
 
 
 @router.get('/evidence/{identity}/download')
 def export_evidence(identity: int, _=Depends(current_user)):
-    return download(identity)
+    return evidence_views.download(identity)
 
 
 @router.post('/evidence/{identity}/review')
